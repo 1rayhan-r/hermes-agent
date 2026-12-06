@@ -1689,8 +1689,10 @@ export function ChatBar({
               <PortalComposerBelowCard
                 conversation={conversation}
                 conversationActive={voiceConversationActive}
+                disabled={disabled}
                 guidedChat={guidedChat}
                 portal={surfaceMode.portal}
+                profile={profile}
               />
             </div>
           </ComposerPrimitive.Root>
