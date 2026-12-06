@@ -1689,7 +1689,7 @@ export function ChatBar({
               <PortalComposerBelowCard
                 conversation={conversation}
                 conversationActive={voiceConversationActive}
-                disabled={disabled}
+                disabled={controlsDisabled(disabled, backendTransition)}
                 guidedChat={guidedChat}
                 portal={surfaceMode.portal}
                 profile={profile}
