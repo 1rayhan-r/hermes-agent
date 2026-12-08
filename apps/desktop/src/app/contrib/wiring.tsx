@@ -1352,12 +1352,6 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           )}
           {children}
           {!isHudWindow() && !isBrowserWindow() && <TitlebarSessionTab />}
-          {!isHudWindow() && customWindowControls && (
-            <WindowControls
-              isFullscreen={Boolean(connection?.isFullscreen)}
-              isMaximized={Boolean(connection?.isMaximized)}
-            />
-          )}
         </div>
 
         {/* The full real overlay set (mirrors DesktopController's `overlays`). */}
@@ -1501,6 +1495,12 @@ export function ContribWiring({ children }: { children: ReactNode }) {
           The HUD has no terminal pane, so it has nothing to chase. */}
         {!isHudWindow() && !isBrowserWindow() && (
           <PersistentTerminal onAddSelectionToChat={composer.addTerminalSelectionAttachment} />
+        )}
+        {!isHudWindow() && customWindowControls && (
+          <WindowControls
+            isFullscreen={Boolean(connection?.isFullscreen)}
+            isMaximized={Boolean(connection?.isMaximized)}
+          />
         )}
       </ContribWiringContext.Provider>
     </StableNavigateContext>
