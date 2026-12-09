@@ -106,10 +106,28 @@ def test_apply_terminal_config_to_env_preserves_managed_pin_and_env_expansion(tm
         "terminal:\n  backend: docker\n", encoding="utf-8",
     )
 
-    env: dict[str, str] = {}
+    env: dict[str, str] = {"TERMINAL_DOCKER_ENV": '{"KEEP": "1"}'}
     apply_terminal_config_to_env(env=env)
     assert env["TERMINAL_ENV"] == "docker"
     assert env["TERMINAL_CWD"] == "/srv/expanded-proj"
+    assert env["TERMINAL_DOCKER_ENV"] == '{"KEEP": "1"}'
+
+
+def test_apply_terminal_config_to_env_yaml_null_does_not_clear_env_docker_env(tmp_path, monkeypatch):
+    """Regression for Greptile P1: ``terminal.docker_env: null`` must not overwrite TERMINAL_DOCKER_ENV with {}."""
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.delenv("HERMES_MANAGED_DIR", raising=False)
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
+    monkeypatch.setattr(hc_config, "_LOAD_CONFIG_CACHE", {})
+    monkeypatch.setattr(hc_config, "_RAW_CONFIG_CACHE", {})
+
+    (home / "config.yaml").write_text("terminal:\n  docker_env: null\n", encoding="utf-8")
+
+    env: dict[str, str] = {"TERMINAL_DOCKER_ENV": '{"KEEP": "1"}'}
+    apply_terminal_config_to_env(env=env)
+    assert env["TERMINAL_DOCKER_ENV"] == '{"KEEP": "1"}'
 
 
 def test_classic_cli_partial_terminal_config_preserves_exported_terminal_env(monkeypatch):
