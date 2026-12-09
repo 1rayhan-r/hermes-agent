@@ -5,7 +5,6 @@ import { useMemo } from 'react'
 import { $apiRequestScope } from '@/api/client'
 import type { DesktopConnectionsRegistry } from '@/global'
 import type { SessionInfo } from '@/hermes'
-import { qualifiedAgentLabel } from '@/lib/machine-label'
 import { isBrowserHostedDesktop } from '@/lib/platform'
 import { resolveProfileColor } from '@/lib/profile-color'
 import { $connectionsRegistry } from '@/store/connection-registry-state'
@@ -69,11 +68,12 @@ function ownerGroup(
   colors: Record<string, string>
 ): SidebarSessionGroup {
   const gateway = registry?.connections.find(connection => connection.id === connectionId)
+  const gatewayName = gateway?.label || connectionId
   const agentName = defaultAgentDisplayName(profile, gateway?.label)
 
   return {
     id: JSON.stringify([connectionId, profile]),
-    label: connectionId && gateway?.label ? qualifiedAgentLabel(agentName, gateway.label) : agentName,
+    label: gatewayName ? (agentName === gatewayName ? agentName : `${gatewayName} · ${agentName}`) : agentName,
     connectionId,
     profile,
     mode: 'profile',

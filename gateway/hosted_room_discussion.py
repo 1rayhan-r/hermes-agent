@@ -386,8 +386,8 @@ def resolve_mentions(
                 everyone = True
             elif handle in by_handle:
                 mentioned.add(by_handle[handle].member_id)
-            elif by_alias.get(handle) is not None:
-                mentioned.add(by_alias[handle].member_id)
+            elif (alias_target := by_alias.get(handle)) is not None:
+                mentioned.add(alias_target.member_id)
     if everyone or (default_all and not mentioned):
         return tuple(members)
     return tuple(member for member in members if member.member_id in mentioned)

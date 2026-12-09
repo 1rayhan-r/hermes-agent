@@ -118,15 +118,15 @@ it('seats a Bot from another connection: the room on this gateway, the invitatio
   // Two default Bots: the one from Mac Mini joins under a handle and name that say where it runs.
   expect(create.members).toEqual([
     { member_id: 'default', profile: 'default', handle: 'hermes', target: { kind: 'local', profile: 'default' } },
-    { member_id: 'hermes-mac-mini', profile: 'default', handle: 'hermes-mac-mini', display_name: 'Hermes · Mac Mini',
+    { member_id: 'mac-mini', profile: 'default', handle: 'mac-mini', display_name: 'Hermes · Mac Mini',
       target: { kind: 'peer', peer_id: 'install:3f2a0000000000000000000000000000', installation_id: 'install:3f2a0000000000000000000000000000', profile: 'default',
         capability_digest: MINI.room_link.catalog.catalog_digest } }])
   expect(calls.find(call => call[1] === 'groups.peer.invite')![2]).toEqual({
-    profile: 'default', room_id: create.room_id, member_id: 'hermes-mac-mini', home_install_id: 'install:a18b0000000000000000000000000000',
+    profile: 'default', room_id: create.room_id, member_id: 'mac-mini', home_install_id: 'install:a18b0000000000000000000000000000',
     authority_gateway_id: 'install:a18b0000000000000000000000000000', authority_epoch: 1, ttl_seconds: 86400, status_ttl_seconds: 2592000 })
   // The grant goes only to the endpoint in the catalog the room pinned.
   expect(calls.find(call => call[1] === 'groups.peer.register')![2]).toEqual({
-    profile: 'default', room_id: create.room_id, member_id: 'hermes-mac-mini', target_url: MINI.room_link.catalog.endpoint.url,
+    profile: 'default', room_id: create.room_id, member_id: 'mac-mini', target_url: MINI.room_link.catalog.endpoint.url,
     target_profile: 'default', grant: 'grant-for-linked', catalog: MINI.room_link.catalog })
   expect(Object.values($canonicalGroupBindings.get()).map(binding => binding.roomId)).toEqual([create.room_id])
   expect(notify).not.toHaveBeenCalled()
@@ -146,7 +146,7 @@ it.each([
   // The opened group chat's row says why; one notice names who is missing, so a failed seat is never silent.
   expect(notify.mock.calls).toEqual([[{ kind: 'warning', message: words.createdNotJoined.replace('{names}', 'Hermes · Mac Mini') }]])
   const [binding] = Object.values($canonicalGroupBindings.get())
-  expect(peerJoinText($peerJoinErrors.get()[peerJoinKey(binding, 'hermes-mac-mini')], 'Hermes · Mac Mini', words)).toBe(why.replace('{name}', 'Hermes · Mac Mini'))
+  expect(peerJoinText($peerJoinErrors.get()[peerJoinKey(binding, 'mac-mini')], 'Hermes · Mac Mini', words)).toBe(why.replace('{name}', 'Hermes · Mac Mini'))
   expect(request.mock.calls.some(call => call[1] === 'groups.peer.register')).toBe(registers)
   expect(Object.values($canonicalGroupBindings.get())).toHaveLength(1)
   expect(request.mock.calls.filter(call => call[1] === 'groups.create')).toHaveLength(1)
