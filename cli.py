@@ -144,8 +144,6 @@ from hermes_cli.cli_render import (
 )
 from hermes_cli.cli_config_load import (
     _AUXILIARY_TASK_ENV,
-    _CWD_PLACEHOLDERS,
-    _TERMINAL_ENV_MAPPINGS,
     _init_logging_and_display_from_config,
     _load_prefill_messages,
     _mirror_config_to_env,

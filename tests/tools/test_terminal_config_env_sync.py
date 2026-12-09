@@ -1,149 +1,120 @@
-"""Regression tests for terminal config -> env-var bridging.
+"""Regression tests & AST ratchet for the unified terminal config -> env bridge.
 
-terminal_tool._get_env_config() reads ALL terminal settings from os.environ
-(TERMINAL_*).  config.yaml values therefore have to be bridged into env vars
-at startup, by THREE separate code paths:
-
-  1. cli.py            -> ``env_mappings`` dict (CLI / TUI startup)
-  2. gateway/run.py    -> ``_terminal_env_map`` dict (gateway / messaging
-                          platforms)
-  3. hermes_cli/config.py:set_config_value
-                       -> bridges via the canonical ``TERMINAL_CONFIG_ENV_MAP``
-                          (one-shot when the user runs ``hermes config set …``)
-
-If any one of these is missing a key, the corresponding config.yaml setting
-silently does nothing for that entry-point.  This bug already shipped once
-for ``docker_run_as_host_user`` (gateway and CLI maps) and once for
-``docker_mount_cwd_to_workspace`` (gateway map).
-
-This test guards against future drift by driving the gateway bridge with
-every known ``terminal.*`` key and comparing the env var it writes against
-cli.py's map; the config-set path is checked for key coverage only.
+All entrypoints (CLI, TUI, gateway, dashboard, ``terminal_tool``, ``hermes config set``,
+and ``terminal_scope``) must share the single canonical ``TERMINAL_CONFIG_ENV_MAP`` and
+``apply_terminal_config_to_env`` in ``hermes_cli/config.py`` — no second hardcoded bridge
+map may drift on keys or precedence.
 """
 
+from __future__ import annotations
+
+import ast
 import os
+from pathlib import Path
 from unittest.mock import patch
 
+ROOT = Path(__file__).resolve().parents[2]
+_EXCLUDED_TOP_DIRS = frozenset({
+    ".git", ".github", ".venv", ".mypy_cache", ".pytest_cache", ".ruff_cache", "__pycache__",
+    "benchmarks", "build", "desktop", "dist", "docker", "docs", "environments", "evals",
+    "examples", "node_modules", "optional-skills", "scripts", "skills", "tests",
+    "tinker-atropos", "ui", "venv", "website",
+})
 
-def _cli_env_map() -> dict[str, str]:
-    """terminal config key -> env var bridged by cli.load_cli_config() (via _mirror_config_to_env)."""
-    import cli
-    return dict(cli._TERMINAL_ENV_MAPPINGS)
 
-
-def _gateway_env_map() -> dict[str, str]:
-    """terminal config key -> env var actually written by the gateway bridge."""
-    from gateway.run import _bridge_terminal_config_to_env
-    from hermes_cli import config as hc_config
-
-    class _KeyRecorder(dict):
-        """Empty config that records every key the bridge looks up."""
-
-        def __init__(self):
-            super().__init__()
-            self.seen: set[str] = set()
-
-        def __contains__(self, key):
-            self.seen.add(key)
-            return super().__contains__(key)
-
-        def get(self, key, default=None):
-            self.seen.add(key)
-            return super().get(key, default)
-
-        def __getitem__(self, key):
-            self.seen.add(key)
-            return super().__getitem__(key)
-
-    recorder = _KeyRecorder()
-    _bridge_terminal_config_to_env(recorder)  # empty: writes nothing
-    # A bridge that stopped consulting its config would make the probe below vacuous.
-    assert len(recorder.seen) > 1, "gateway bridge looked up no terminal keys"
-    probe = "/hermes-bridge-probe"  # absolute, so the cwd placeholder skip never fires
-    candidates = set(_cli_env_map()) | set(hc_config.TERMINAL_CONFIG_ENV_MAP) | recorder.seen
+def _probe_surface(bridge_fn, keys: set[str]) -> dict[str, str]:
+    """Drive *bridge_fn(mapping)* with one probe key at a time and record written ``TERMINAL_*`` vars."""
+    probe = "/hermes-bridge-probe"  # absolute so cwd placeholder skip never fires
     bridged: dict[str, str] = {}
-    with patch.dict(os.environ):  # restores the process env on exit
-        for key in sorted(candidates):
+    with patch.dict(os.environ):
+        for key in sorted(keys):
             for var in [v for v in os.environ if v.startswith("TERMINAL_")]:
                 del os.environ[var]
-            _bridge_terminal_config_to_env({key: probe})
-            written = [v for v, val in os.environ.items() if v.startswith("TERMINAL_") and val == probe]
+            bridge_fn({key: probe})
+            written = [
+                v for v, val in os.environ.items()
+                if v.startswith("TERMINAL_") and v != "TERMINAL_DOCKER_IMAGE_PINNED" and val == probe
+            ]
             if written:
                 (bridged[key],) = written
     return bridged
 
 
-def _save_config_env_sync_keys() -> set[str]:
-    """terminal config keys bridged by ``hermes config set foo bar``.
-
-    ``set_config_value`` no longer carries its own ``_config_to_env_sync``
-    dict — it bridges through the canonical ``TERMINAL_CONFIG_ENV_MAP`` via
-    ``terminal_config_env_var_for_key()`` (config.py), excluding ``cwd``
-    (handled separately).  Read the live map so this test tracks the actual
-    source of truth that the config-set path uses, rather than a string
-    literal that the consolidation removed.
-    """
+def test_cli_gateway_scope_and_config_set_share_canonical_terminal_map():
+    """CLI, gateway, terminal_scope, and config-set must bridge the exact same canonical keys."""
+    from gateway.run import _bridge_config_to_env
     from hermes_cli import config as hc_config
-    # set_config_value bridges every TERMINAL_CONFIG_ENV_MAP key except
-    # terminal.cwd (see the ``key != "terminal.cwd"`` guard in
-    # set_config_value); mirror that exclusion here.
-    return {k for k in hc_config.TERMINAL_CONFIG_ENV_MAP if k != "cwd"}
+    from hermes_cli.cli_config_load import _mirror_config_to_env
+    from terminal_backends.terminal_scope import _apply_terminal_mapping
+
+    canonical = dict(hc_config.TERMINAL_CONFIG_ENV_MAP)
+    assert "sudo_password" not in canonical, "SUDO_PASSWORD is a secret and must not live in TERMINAL_CONFIG_ENV_MAP"
+    assert "env_type" not in canonical, "env_type is a legacy alias normalized in code, not a duplicate map entry"
+
+    keys = set(canonical)
+
+    # 1. Gateway bridge (_bridge_config_to_env)
+    gw_map = _probe_surface(lambda mapping: _bridge_config_to_env({"terminal": mapping}), keys)
+    assert gw_map == canonical
+
+    # 2. Classic CLI bridge (_mirror_config_to_env) — non-local backend so cwd isn't overwritten by os.getcwd()
+    def _cli_probe(mapping: dict[str, str]) -> None:
+        cfg = {"terminal": {"backend": "docker", **mapping}}
+        user = {"terminal": {"backend": "docker", **mapping}} if "backend" not in mapping else {"terminal": dict(mapping)}
+        _mirror_config_to_env(cfg, user, True)
+
+    cli_map = _probe_surface(_cli_probe, keys)
+    assert cli_map == canonical
+
+    # 3. Multiplex terminal_scope (_apply_terminal_mapping)
+    scope_map: dict[str, str] = {}
+    for key in sorted(keys):
+        scope: dict[str, str] = {}
+        _apply_terminal_mapping(scope, {key: "/hermes-bridge-probe"})
+        written = [v for v, val in scope.items() if val == "/hermes-bridge-probe"]
+        assert len(written) == 1, f"terminal_scope missed {key!r}"
+        scope_map[key] = written[0]
+    assert scope_map == canonical
+
+    # 4. `hermes config set terminal.<key>` lookup
+    for key, expected_var in canonical.items():
+        assert hc_config.terminal_config_env_var_for_key(f"terminal.{key}") == expected_var
+    assert hc_config.terminal_config_env_var_for_key("terminal.env_type") == "TERMINAL_ENV"
+    assert hc_config.terminal_config_env_var_for_key("terminal.sudo_password") is None
 
 
-# Keys present in cli.py env_mappings but intentionally absent from
-# gateway/run.py or set_config_value.  Each entry must be justified.
-_CLI_ONLY_OK = frozenset({
-    # `env_type` is a legacy YAML key alias for `backend` that cli.py
-    # accepts for backwards-compat with older cli-config.yaml.  The
-    # gateway path normalizes on the canonical `backend` key, which is
-    # also in the map and handles the same bridging.  See cli.py ~line 515.
-    "env_type",
-    # sudo_password is not a terminal-backend option — it's a credential
-    # used across backends, bridged to $SUDO_PASSWORD (not TERMINAL_*).
-    # Treating it as terminal-only would be misleading.
-    "sudo_password",
-})
+def test_no_duplicate_terminal_env_bridge_maps_in_runtime_code():
+    """AST ratchet: no runtime module outside hermes_cli/config.py may define a second
+    hardcoded terminal.* -> TERMINAL_* bridge dictionary."""
+    sentinel_vars = {"TERMINAL_DOCKER_IMAGE", "TERMINAL_SSH_HOST", "TERMINAL_MODAL_IMAGE"}
+    allowed = {ROOT / "hermes_cli" / "terminal_env.py"}
+    offenders: list[str] = []
 
+    for entry in sorted(ROOT.iterdir()):
+        if entry.name.startswith(".") or entry.name in _EXCLUDED_TOP_DIRS:
+            continue
+        py_files = [entry] if entry.is_file() and entry.suffix == ".py" else (
+            sorted(entry.rglob("*.py")) if entry.is_dir() else []
+        )
+        for py in py_files:
+            if py in allowed:
+                continue
+            if any(part in _EXCLUDED_TOP_DIRS or part.startswith(".") for part in py.relative_to(ROOT).parts[:-1]):
+                continue
+            source = py.read_text(encoding="utf-8", errors="ignore")
+            if "TERMINAL_DOCKER_IMAGE" not in source or "TERMINAL_SSH_HOST" not in source:
+                continue
+            tree = ast.parse(source, filename=str(py))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Dict):
+                    str_vals = {
+                        v.value for v in node.values
+                        if isinstance(v, ast.Constant) and isinstance(v.value, str)
+                    }
+                    if len(str_vals & sentinel_vars) >= 2:
+                        offenders.append(f"{py.relative_to(ROOT)}:{node.lineno}")
 
-def test_cli_and_gateway_env_maps_agree():
-    """cli.py and gateway/run.py must bridge each terminal key to the same env var.
-
-    Both feed the same downstream consumer (terminal_tool).  Drift between
-    them means a config.yaml setting that "works in CLI mode but not gateway
-    mode" (or vice-versa) — the bug class that shipped twice already.
-    """
-    cli_map = {k: v for k, v in _cli_env_map().items() if k not in _CLI_ONLY_OK}
-    gw_map = _gateway_env_map()
-    # cli.py copies the canonical `backend` key onto the legacy `env_type`
-    # alias before bridging, so the gateway's `backend` is cli's `env_type`.
-    gw_map.pop("backend", None)
-
-    missing_in_gateway = sorted(set(cli_map) - set(gw_map))
-    missing_in_cli = sorted(set(gw_map) - set(cli_map))
-    mismatched = {k: (cli_map[k], gw_map[k]) for k in set(cli_map) & set(gw_map) if cli_map[k] != gw_map[k]}
-
-    assert not missing_in_gateway, (
-        f"Keys the CLI bridges but gateway/run.py _bridge_terminal_config_to_env "
-        f"ignores: {missing_in_gateway}.  Add them to both maps (same bug class "
-        f"as docker_run_as_host_user shipping wired in cli but not gateway)."
-    )
-    assert not missing_in_cli, (
-        f"Keys the gateway bridges but cli.py env_mappings ignores: "
-        f"{missing_in_cli}.  Add them to both maps."
-    )
-    assert not mismatched, f"Same key bridged to different env vars (cli, gateway): {mismatched}"
-
-
-def test_save_config_set_bridges_every_cli_terminal_key():
-    """``hermes config set terminal.X`` must propagate every key the CLI
-    startup path bridges, so a config-set value takes effect without restart.
-    """
-    save_keys = _save_config_env_sync_keys()
-    # cwd is bridged separately by set_config_value.
-    exempt = _CLI_ONLY_OK | {"cwd"}
-    missing = (set(_cli_env_map()) - exempt) - save_keys
-    assert not missing, (
-        f"`hermes config set terminal.X` doesn't sync these keys to .env: "
-        f"{sorted(missing)}.  Add them to TERMINAL_CONFIG_ENV_MAP in "
-        f"hermes_cli/config.py (set_config_value bridges through it)."
+    assert not offenders, (
+        "Duplicate terminal.* -> TERMINAL_* bridge dict found outside hermes_cli/config.py: "
+        f"{offenders}. Reuse hermes_cli.config.TERMINAL_CONFIG_ENV_MAP / apply_terminal_config_to_env."
     )

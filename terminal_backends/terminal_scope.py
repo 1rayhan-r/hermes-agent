@@ -17,6 +17,13 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 
+from hermes_cli.terminal_env import (
+    TERMINAL_CONFIG_ENV_MAP,
+    format_terminal_env_value,
+    normalize_terminal_mapping,
+    terminal_config_value_is_bridgeable,
+)
+
 logger = logging.getLogger(__name__)
 
 # The policy is the ``terminal`` field of the runtime scope state (``hermes_scope``):
@@ -129,18 +136,12 @@ def terminal_env(name: str, default: str = "") -> str:
 
 
 def _apply_terminal_mapping(scope: dict[str, str], mapping: dict[str, Any]) -> None:
-    from hermes_cli.config import TERMINAL_CONFIG_ENV_MAP, _terminal_env_value
-
-    for cfg_key, value in mapping.items():
-        # cwd placeholders are resolved per-surface later; not a policy value.
-        if value is None or (cfg_key == "cwd" and str(value).strip() in {".", "auto", "cwd"}):
+    normalized = normalize_terminal_mapping(mapping)
+    backend = str(normalized.get("backend") or scope.get("TERMINAL_ENV") or "")
+    for cfg_key, value in normalized.items():
+        if not terminal_config_value_is_bridgeable(cfg_key, value):
             continue
-        env_var = TERMINAL_CONFIG_ENV_MAP.get(cfg_key)
-        if env_var:
-            # List/dict config values must be JSON (same contract as
-            # apply_terminal_config_to_env). str() yields Python repr, which
-            # json.loads in terminal_tool rejects.
-            scope[env_var] = _terminal_env_value(value)
+        scope[TERMINAL_CONFIG_ENV_MAP[cfg_key]] = format_terminal_env_value(cfg_key, value, backend)
 
 
 def _code_default_terminal_scope() -> dict[str, str]:
