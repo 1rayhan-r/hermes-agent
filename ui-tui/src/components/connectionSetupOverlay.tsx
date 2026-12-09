@@ -73,8 +73,11 @@ const isUnresolved = (target: ConnectionOperationTarget): boolean =>
 // The card's title verb, resolved from the active catalog at render (never at import).
 const verbOf = (T: Translations, action: ConnectionTargetAction): string => T.connection.verb[action]
 
+const actionVerb = (T: Translations, target: ConnectionOperationTarget): string =>
+  target.action === 'install' && target.update ? 'Update' : verbOf(T, target.action)
+
 const titleOf = (T: Translations, target: ConnectionOperationTarget): string => {
-  const title = `${verbOf(T, target.action)} ${target.name}`
+  const title = `${actionVerb(T, target)} ${target.name}`
 
   return target.alias ? T.connection.header.account(title, target.alias) : title
 }
@@ -112,6 +115,37 @@ interface HeaderProps {
   target: ConnectionOperationTarget
 }
 
+function LaunchLines({ t, target }: { t: Theme; target: ConnectionOperationTarget }) {
+  const launch = target.launch
+
+  if (!launch) {
+    return null
+  }
+
+  return (
+    <Box flexDirection="column">
+      <Text color={t.color.muted} wrap="wrap">
+        {launch.kind === 'stdio' ? `Runs: ${launch.target}` : `Connects to: ${launch.target}`}
+      </Text>
+      {launch.previous_target ? (
+        <Text color={t.color.muted} wrap="wrap">
+          {`Previously: ${launch.previous_target}`}
+        </Text>
+      ) : null}
+      {launch.cwd ? (
+        <Text color={t.color.muted} wrap="wrap">
+          {`Working dir: ${launch.cwd}`}
+        </Text>
+      ) : null}
+      {launch.env?.length ? (
+        <Text color={t.color.muted} wrap="wrap">
+          {`Env: ${launch.env.join(', ')}`}
+        </Text>
+      ) : null}
+    </Box>
+  )
+}
+
 function Header({ more, t, target }: HeaderProps) {
   const T = useT()
 
@@ -121,6 +155,7 @@ function Header({ more, t, target }: HeaderProps) {
         {titleOf(T, target)}
       </Text>
       {more > 0 ? <Text color={t.color.muted}>{T.connection.header.moreToAnswer(more)}</Text> : null}
+      <LaunchLines t={t} target={target} />
       {target.instructions ? (
         <Text color={t.color.muted} wrap="wrap">
           {target.instructions}
@@ -351,7 +386,7 @@ function FormPhase(p: FormPhaseProps) {
         />
       ))}
       {reopened ? null : <DetailLine t={t} text={target.detail} />}
-      <Selector action={p.action} focused={p.selectorFocused} primary={verbOf(T, target.action)} t={t} />
+      <Selector action={p.action} focused={p.selectorFocused} primary={actionVerb(T, target)} t={t} />
       {p.missingRequired ? (
         <Text color={t.color.muted}>{T.connection.field.required(fieldLabel(p.missingRequired))}</Text>
       ) : null}

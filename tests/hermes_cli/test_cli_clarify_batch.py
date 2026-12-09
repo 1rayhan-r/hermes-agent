@@ -285,6 +285,39 @@ class TestClarifyBatchPanel:
         cli._connection_sync_input_buffer.assert_not_called()
         assert cli._capture_modal_input_snapshot.call_count == 1
 
+    def test_connection_card_renders_mcp_launch_diff_and_action_verb(self):
+        cli = _make_cli_stub()
+        cli._connection_state = None
+        cli._capture_modal_input_snapshot = MagicMock()
+        cli._restore_modal_input_snapshot = MagicMock()
+        cli._ring_bell = MagicMock()
+        cli._connection_callback({
+            "op_id": "op-mcp",
+            "seq": 1,
+            "targets": [{
+                "name": "demo",
+                "action": "install",
+                "update": True,
+                "state": "pending",
+                "launch": {
+                    "kind": "remote",
+                    "target": "https://new.example/mcp",
+                    "previous_target": "https://old.example/mcp",
+                },
+            }],
+        })
+        lines = cli._connection_render_lines()
+        assert "Connects to: https://new.example/mcp" in lines
+        assert "Previously: https://old.example/mcp" in lines
+        assert lines[-1].startswith("Update    ")
+
+        cli._connection_callback({
+            "op_id": "op-rm",
+            "seq": 1,
+            "targets": [{"name": "demo", "action": "remove", "state": "pending"}],
+        })
+        assert cli._connection_render_lines()[-1].startswith("Remove    ")
+
 
 class TestClarifyBatchNavigation:
     """Shift-Tab, answer restore on re-visit, and Other edit-prefill."""

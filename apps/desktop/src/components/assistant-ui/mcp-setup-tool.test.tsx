@@ -194,7 +194,7 @@ describe('the MCP setup card', () => {
       settled_by: 'continue',
       status: 'settled',
       targets: [
-        { action: 'install', kind: 'mcp', name: 'linear', state: 'connected', tools: ['a', 'b'] },
+        { action: 'install', kind: 'mcp', name: 'linear', state: 'connected', tool_count: 2 },
         { action: 'install', detail: 'catalog write failed', kind: 'mcp', name: 'postgres', state: 'not_connected' }
       ]
     })
@@ -203,5 +203,41 @@ describe('the MCP setup card', () => {
     expect(screen.getByText('Not connected')).toBeTruthy()
     expect(screen.queryByText(/catalog write failed/)).toBeNull()
     expect(screen.queryAllByRole('button').filter(button => !button.hasAttribute('disabled'))).toHaveLength(0)
+  })
+
+  it('renders Update with previous_target diff and distinct Disable/Remove copy', () => {
+    setConnectionRequest({
+      ...REQUEST,
+      targets: [
+        {
+          ...LINEAR,
+          launch: {
+            kind: 'remote',
+            previous_target: 'https://old.example/mcp',
+            target: 'https://new.example/mcp'
+          },
+          update: true
+        }
+      ]
+    })
+    const { container } = renderTool()
+
+    expect(screen.getByRole('button', { name: 'Update' })).toBeTruthy()
+    expect(container.querySelector('[data-slot="mcp-launch-target"]')?.textContent).toBe(
+      'Connects to: https://new.example/mcp' + 'Previously: https://old.example/mcp'
+    )
+
+    cleanup()
+    const removeArgs = { action: 'remove', connectors: [{ mcp: true, name: 'linear' }] }
+    setConnectionRequest({ ...REQUEST, targets: [{ ...LINEAR, action: 'remove' }] })
+    render(
+      <I18nProvider configClient={null} initialLocale="en">
+        <SessionViewProvider value={view(SESSION_ID)}>
+          <McpSetupPending {...props()} args={removeArgs} argsText={JSON.stringify(removeArgs)} />
+        </SessionViewProvider>
+      </I18nProvider>
+    )
+    expect(screen.getByText('Remove MCP servers')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Remove' })).toBeTruthy()
   })
 })

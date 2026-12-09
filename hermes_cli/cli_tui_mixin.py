@@ -17,6 +17,7 @@ import time
 
 from agent.i18n import t
 from agent.interrupt_compat import request_hard_interrupt
+from hermes_cli.cli_modal_mixin import connection_launch_lines, connection_primary_label
 from hermes_cli.commands_completion import SlashCommandAutoSuggest, cli_slash_completer
 from pathlib import Path
 from prompt_toolkit.filters import Condition
@@ -698,16 +699,17 @@ class CLITuiMixin:
         styles = ['class:sudo-text'] * len(body_lines)
         phase = state.get("phase")
         fields = state.get("fields") or []
-        instructions_offset = 1 if state.get("target", {}).get("instructions") else 0
+        target = state.get("target") or {}
+        header_offset = len(connection_launch_lines(target)) + (1 if target.get("instructions") else 0)
         if phase in {"form", "failed"}:
-            field_offset = instructions_offset + (1 if phase == "failed" else 0)
+            field_offset = header_offset + (1 if phase == "failed" else 0)
             field_index = state.get("field_index", 0)
             if 0 <= field_index < len(fields):
                 styles[field_offset + field_index] = 'class:clarify-selected'
             elif body_lines:
                 action_index = len(body_lines) - 1
                 styles[action_index] = 'class:clarify-selected'
-                choices = [t("cli.tui.connection_connect"), t("cli.shared.cancel")]
+                choices = [connection_primary_label(target), t("cli.shared.cancel")]
                 selected = min(1, max(0, state.get("selected", 0)))
                 body_lines[action_index] = "    ".join(
                     f"▸ {choice}" if i == selected else choice for i, choice in enumerate(choices)

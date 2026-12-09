@@ -142,6 +142,29 @@ def _gated_confirm(self, command, key, *, title, detail, choices, unchanged, alw
     return choice
 
 
+def connection_launch_lines(target: dict) -> list[str]:
+    launch = target.get("launch")
+    if not isinstance(launch, dict) or not launch.get("target"):
+        return []
+    prefix = "Runs" if launch.get("kind") == "stdio" else "Connects to"
+    lines = [f"{prefix}: {launch['target']}"]
+    if launch.get("previous_target"):
+        lines.append(f"Previously: {launch['previous_target']}")
+    if launch.get("cwd"):
+        lines.append(f"Working dir: {launch['cwd']}")
+    if launch.get("env"):
+        lines.append(f"Env: {', '.join(str(k) for k in launch['env'])}")
+    return lines
+
+
+def connection_primary_label(target: dict) -> str:
+    action = str(target.get("action") or "")
+    if action == "install" and target.get("update"):
+        return "Update"
+    labels = {"install": "Install", "enable": "Enable", "disable": "Disable", "remove": "Remove", "authorize": "Authorize"}
+    return labels.get(action, t("cli.connect.button_connect"))
+
+
 class CLIModalMixin:
     """Modal overlays for the interactive CLI: clarify, approval, sudo/secret capture, command
     palette, slash-confirm, external editor."""
@@ -939,8 +962,9 @@ class CLIModalMixin:
             return []
         target = state["target"]
         phase = state.get("phase")
-        buttons = f"{t('cli.connect.button_connect')}    {t('cli.connect.button_cancel')}"
+        buttons = f"{connection_primary_label(target)}    {t('cli.connect.button_cancel')}"
         lines = [t("cli.connect.set_up", name=target.get("name", ""))]
+        lines.extend(connection_launch_lines(target))
         if target.get("instructions"):
             lines.append(str(target["instructions"]))
         if phase == "form":

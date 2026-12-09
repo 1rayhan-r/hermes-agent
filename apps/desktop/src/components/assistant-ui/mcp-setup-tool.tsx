@@ -46,20 +46,26 @@ const SHELL_CLASS = `${WIDGET_SHELL_CLASS} text-[length:var(--conversation-text-
 
 const TITLE = {
   authorize: (copy: SetupCopy) => copy.authorizeTitle,
+  disable: (copy: SetupCopy) => copy.disableTitle,
   enable: (copy: SetupCopy) => copy.enableTitle,
-  install: (copy: SetupCopy) => copy.installTitle
+  install: (copy: SetupCopy) => copy.installTitle,
+  remove: (copy: SetupCopy) => copy.removeTitle
 } satisfies Record<SetupAction, (copy: SetupCopy) => string>
 
 const VERB = {
   authorize: (copy: SetupCopy) => copy.authorizeAction,
+  disable: (copy: SetupCopy) => copy.disableAction,
   enable: (copy: SetupCopy) => copy.enableAction,
-  install: (copy: SetupCopy) => copy.installAction
+  install: (copy: SetupCopy) => copy.installAction,
+  remove: (copy: SetupCopy) => copy.removeAction
 } satisfies Record<SetupAction, (copy: SetupCopy) => string>
 
 const DONE = {
   authorize: (copy: SetupCopy, server: string) => copy.authorized(server),
+  disable: (copy: SetupCopy, server: string) => copy.disabled(server),
   enable: (copy: SetupCopy, server: string) => copy.enabled(server),
-  install: (copy: SetupCopy, server: string) => copy.installed(server)
+  install: (copy: SetupCopy, server: string) => copy.installed(server),
+  remove: (copy: SetupCopy, server: string) => copy.removed(server)
 } satisfies Record<SetupAction, (copy: SetupCopy, server: string) => string>
 
 const LAUNCH_LINE = {
@@ -154,7 +160,11 @@ function readSetupResult(result: unknown): SettledTarget[] {
           {
             name,
             state: connectorText(target.state) ?? '',
-            tools: Array.isArray(target.tools) ? target.tools.length : 0,
+            tools: Number.isInteger(target.tool_count)
+              ? Number(target.tool_count)
+              : Array.isArray(target.tools)
+                ? target.tools.length
+                : 0,
             toolsUnavailable: Boolean(connectorText(target.discovery_error))
           }
         ]
@@ -239,7 +249,7 @@ export function McpSetupOffer({ action, owner, request }: McpSetupOfferProps) {
   const settledRows = request.targets.map(target => ({
     name: target.name,
     state: target.state,
-    tools: target.tools.length,
+    tools: target.toolCount ?? target.tools.length,
     toolsUnavailable: Boolean(target.discoveryError)
   }))
 
@@ -325,13 +335,13 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
 
   useEffect(() => {
     if (target.state === 'connected') {
-      if (!target.discoveryError && target.tools.length > 0) {
+      if (!target.discoveryError) {
         setSetupOpen(false)
       }
     } else if (target.state === 'skipped') {
       setSetupOpen(false)
     }
-  }, [target.discoveryError, target.state, target.tools.length])
+  }, [target.discoveryError, target.state])
 
   // The verb stays held until the backend answers with a frame, not until the RPC returns: a second
   // click in that window would send the consent twice. The answer is any frame past the seq the
@@ -367,7 +377,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
     }
   }
 
-  const label = VERB[action](copy)
+  const label = action === 'install' && target.update ? copy.updateAction : VERB[action](copy)
 
   const ACTIONS = {
     approve: {
@@ -418,6 +428,7 @@ function McpSetupRow({ action, onReissue, reissueBlocked, reissuing, request, ta
           data-slot="mcp-launch-target"
         >
           {LAUNCH_LINE[launch.kind](copy, launch.target)}
+          {launch.previous_target ? <span className="block">{copy.launchPrevious(launch.previous_target)}</span> : null}
           {launch.cwd ? <span className="block">{copy.launchCwd(launch.cwd)}</span> : null}
           {launch.env?.length ? <span className="block">{copy.launchEnv(launch.env.join(', '))}</span> : null}
         </p>
