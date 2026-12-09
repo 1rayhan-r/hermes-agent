@@ -44,7 +44,8 @@ from agent.interrupt_compat import request_hard_interrupt
 from agent.message_metadata import ABSORBED_MESSAGE_UIDS, MESSAGE_UID, copy_identity_fields, is_compaction_scaffolding, replay_metadata_fields
 from agent.turn_context import compression_made_progress
 from agent.session_activity import ActivityProvenance, AwakeIdleMeter
-from hermes_cli.config import _is_ssh_remote_tilde_cwd, config_exists
+from hermes_cli.config import config_exists
+from hermes_cli.terminal_env import apply_terminal_env
 from gateway.run_common import _csv_or_list_to_set
 from gateway.run_resume_evidence import unanswered_tool_calls_record
 from hermes_cli.fallback_config import pre_agent_fallback_notice
@@ -1860,7 +1861,6 @@ def _bridge_config_to_env(_cfg: dict) -> None:
     bridge_config_scalars(_cfg, os.environ)  # top-level scalars: fallback only, never override .env
     _terminal_cfg = _cfg.get("terminal", {})
     if _terminal_cfg and isinstance(_terminal_cfg, dict):
-        from hermes_cli.terminal_env import apply_terminal_env
         apply_terminal_env(
             target=os.environ, raw_terminal=_terminal_cfg, default_terminal={}, should_override=True,
         )

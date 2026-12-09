@@ -19,9 +19,9 @@ from typing import Any, Callable, Dict, Iterator, Optional
 
 from hermes_cli.terminal_env import (
     TERMINAL_CONFIG_ENV_MAP,
-    format_terminal_env_value,
     normalize_terminal_mapping,
     terminal_config_value_is_bridgeable,
+    terminal_env_value,
 )
 
 logger = logging.getLogger(__name__)
@@ -136,12 +136,13 @@ def terminal_env(name: str, default: str = "") -> str:
 
 
 def _apply_terminal_mapping(scope: dict[str, str], mapping: dict[str, Any]) -> None:
+    # Keep cwd unexpanded here: hosted scopes resolve `~` inside the agent's sandbox,
+    # never against this host's HOME (see tools/terminal_tool.py:893-895).
     normalized = normalize_terminal_mapping(mapping)
-    backend = str(normalized.get("backend") or scope.get("TERMINAL_ENV") or "")
     for cfg_key, value in normalized.items():
         if not terminal_config_value_is_bridgeable(cfg_key, value):
             continue
-        scope[TERMINAL_CONFIG_ENV_MAP[cfg_key]] = format_terminal_env_value(cfg_key, value, backend)
+        scope[TERMINAL_CONFIG_ENV_MAP[cfg_key]] = terminal_env_value(value)
 
 
 def _code_default_terminal_scope() -> dict[str, str]:
@@ -239,7 +240,7 @@ def build_profile_terminal_scope(
         raw_terminal = raw.get("terminal") if isinstance(raw, dict) else None
         if isinstance(raw_terminal, dict):
             _apply_terminal_mapping(scope, raw_terminal)
-            image_pinned = image_pinned or "docker_image" in raw_terminal
+            image_pinned = image_pinned or raw_terminal.get("docker_image") is not None
     managed_terminal = managed_scope.apply_managed_overlay({}).get("terminal")
     if isinstance(managed_terminal, dict):
         # Managed scope applies last, merged per key into the profile's mapping as load_config() merges

@@ -1869,14 +1869,15 @@ def write_platform_config_field(
     save_config(config)
 
 
-# Canonical terminal.* -> TERMINAL_* surface lives in hermes_cli.terminal_env;
-# re-exported here because old_updater_surface.json and catalog plugins pin hermes_cli.config.
+# Canonical terminal.* -> TERMINAL_* surface lives in hermes_cli.terminal_env.
+# TERMINAL_CONFIG_ENV_MAP, _terminal_env_value, and apply_terminal_config_to_env are pinned
+# by tests/compat/old_updater_surface.json and catalog plugins; the remaining helpers serve
+# existing in-repo callers on hermes_cli.config.
 from hermes_cli.terminal_env import (
     TERMINAL_CONFIG_ENV_MAP,
-    ResolvedTerminalEnv,
     apply_terminal_env as _apply_terminal_env,
+    explicit_terminal_values as _explicit_terminal_values,
     is_ssh_remote_tilde_cwd as _is_ssh_remote_tilde_cwd,
-    resolve_terminal_env,
     terminal_config_env_var_for_key,
     terminal_config_owned_env_vars,
     terminal_env_value as _terminal_env_value,
@@ -1887,41 +1888,34 @@ def apply_terminal_config_to_env(
     *,
     env: Optional[MutableMapping[str, str]] = None,
     config: Optional[Mapping[str, Any]] = None,
-    raw_terminal: Optional[Mapping[str, Any]] = None,
-    default_terminal: Optional[Mapping[str, Any]] = None,
     override: Optional[bool] = None,
 ) -> MutableMapping[str, str]:
-    """Bridge ``terminal.*`` config into the env vars terminal tools read.
-
-    Single unified bridge for CLI, TUI, gateway, dashboard, and ``terminal_tool``.
-    Explicit keys in the raw ``terminal`` section override matching env values;
-    defaults only backfill missing env vars.
-    """
+    """Bridge ``terminal.*`` config into ``TERMINAL_*`` env vars (explicit user/managed keys
+    override env; defaults backfill missing vars)."""
     target = os.environ if env is None else env
-    if raw_terminal is not None or default_terminal is not None:
-        raw_t: Optional[Mapping[str, Any]] = raw_terminal if isinstance(raw_terminal, Mapping) else {}
-        def_t: Optional[Mapping[str, Any]] = default_terminal if isinstance(default_terminal, Mapping) else {}
-        should_override = bool(raw_t) if override is None else override
-    elif config is not None:
+    raw_cfg = None if user_config_ignored() else read_raw_config().get("terminal")
+    managed_cfg = managed_scope.apply_managed_overlay({}).get("terminal")
+    should_override = (isinstance(raw_cfg, Mapping) or isinstance(managed_cfg, Mapping)) if override is None else override
+
+    if config is not None:
         cfg_t = config.get("terminal") if isinstance(config, Mapping) else None
         if not isinstance(cfg_t, Mapping):
             return target
-        raw_t, def_t = cfg_t, {}
-        should_override = True if override is None else override
+        raw_t: Mapping[str, Any] = cfg_t
+        def_t: Mapping[str, Any] = {}
     else:
-        raw_cfg = None if user_config_ignored() else read_raw_config().get("terminal")
-        file_has_terminal_config = isinstance(raw_cfg, Mapping)
-        raw_t = raw_cfg if file_has_terminal_config else {}
         loaded = load_config_readonly()
         loaded_t = loaded.get("terminal") if isinstance(loaded, Mapping) else None
         if not isinstance(loaded_t, Mapping):
             return target
+        raw_t = _explicit_terminal_values(
+            raw_cfg if isinstance(raw_cfg, Mapping) else None,
+            managed_cfg if isinstance(managed_cfg, Mapping) else None,
+            loaded_t,
+        )
         def_t = loaded_t
-        should_override = file_has_terminal_config if override is None else override
 
-    _apply_terminal_env(
-        target=target, raw_terminal=raw_t, default_terminal=def_t, should_override=should_override,
-    )
+    _apply_terminal_env(target=target, raw_terminal=raw_t, default_terminal=def_t, should_override=should_override)
     return target
 
 

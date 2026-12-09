@@ -12,6 +12,8 @@ import os
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, MutableMapping, Optional
 
+from hermes_constants import display_hermes_home
+
 logger = logging.getLogger(__name__)
 
 # ``terminal.<key>`` -> env var read by tools.terminal_tool. Every key maps to ``TERMINAL_<KEY>``
@@ -88,7 +90,7 @@ def normalize_terminal_mapping(
 
 def terminal_config_owned_env_vars(terminal_config: Any) -> set[str]:
     """Return env vars explicitly owned by a raw ``terminal`` config section."""
-    normalized = normalize_terminal_mapping(terminal_config if isinstance(terminal_config, Mapping) else None)
+    normalized = normalize_terminal_mapping(terminal_config)
     return {
         env_var
         for key, env_var in TERMINAL_CONFIG_ENV_MAP.items()
@@ -98,12 +100,7 @@ def terminal_config_owned_env_vars(terminal_config: Any) -> set[str]:
 
 def terminal_config_env_var_for_key(key: str) -> Optional[str]:
     """Return the env var mirrored by a ``terminal.*`` config key."""
-    if not key.startswith("terminal."):
-        return None
-    subkey = key[len("terminal."):]
-    if subkey == "env_type":
-        return TERMINAL_CONFIG_ENV_MAP["backend"]
-    return TERMINAL_CONFIG_ENV_MAP.get(subkey)
+    return TERMINAL_CONFIG_ENV_MAP.get(key[len("terminal."):]) if key.startswith("terminal.") else None
 
 
 def is_ssh_remote_tilde_cwd(backend: str, cwd: str) -> bool:
@@ -119,19 +116,25 @@ def format_terminal_env_value(cfg_key: str, value: Any, backend: str) -> str:
     return terminal_env_value(value)
 
 
-def _resolve_effective_backend(
-    raw: Mapping[str, Any], defaults: Mapping[str, Any], env_in: Mapping[str, str], should_override: bool,
-) -> str:
-    raw_ok = "backend" in raw and terminal_config_value_is_bridgeable("backend", raw["backend"])
+def _pick_terminal_key(
+    cfg_key: str,
+    env_var: str,
+    raw: Mapping[str, Any],
+    defaults: Mapping[str, Any],
+    env_in: Mapping[str, str],
+    should_override: bool,
+) -> Optional[tuple[Any, TerminalEnvSource]]:
+    """Pick the winning ``(value, source)`` for one key using strict presence precedence."""
+    raw_ok = cfg_key in raw and terminal_config_value_is_bridgeable(cfg_key, raw[cfg_key])
     if should_override and raw_ok:
-        return str(raw["backend"])
-    if "TERMINAL_ENV" in env_in:
-        return str(env_in["TERMINAL_ENV"])
+        return raw[cfg_key], "config"
+    if env_var in env_in:
+        return env_in[env_var], "env"
     if raw_ok:
-        return str(raw["backend"])
-    if "backend" in defaults and terminal_config_value_is_bridgeable("backend", defaults["backend"]):
-        return str(defaults["backend"])
-    return ""
+        return raw[cfg_key], "default"
+    if cfg_key in defaults and terminal_config_value_is_bridgeable(cfg_key, defaults[cfg_key]):
+        return defaults[cfg_key], "default"
+    return None
 
 
 def resolve_terminal_env(
@@ -152,24 +155,21 @@ def resolve_terminal_env(
     env_in = base_env or {}
     raw = normalize_terminal_mapping(raw_terminal, warn_legacy=warn_legacy)
     defaults = normalize_terminal_mapping(default_terminal, warn_legacy=False)
-    backend = _resolve_effective_backend(raw, defaults, env_in, should_override)
+
+    backend_pick = _pick_terminal_key("backend", "TERMINAL_ENV", raw, defaults, env_in, should_override)
+    backend = "" if backend_pick is None else str(backend_pick[0])
 
     values: dict[str, str] = {}
     sources: dict[str, TerminalEnvSource] = {}
     for cfg_key, env_var in TERMINAL_CONFIG_ENV_MAP.items():
-        raw_ok = cfg_key in raw and terminal_config_value_is_bridgeable(cfg_key, raw[cfg_key])
-        if should_override and raw_ok:
-            values[env_var] = format_terminal_env_value(cfg_key, raw[cfg_key], backend)
-            sources[env_var] = "config"
-        elif env_var in env_in:
-            values[env_var] = str(env_in[env_var])
-            sources[env_var] = "env"
-        elif raw_ok:
-            values[env_var] = format_terminal_env_value(cfg_key, raw[cfg_key], backend)
-            sources[env_var] = "default"
-        elif cfg_key in defaults and terminal_config_value_is_bridgeable(cfg_key, defaults[cfg_key]):
-            values[env_var] = format_terminal_env_value(cfg_key, defaults[cfg_key], backend)
-            sources[env_var] = "default"
+        picked = backend_pick if cfg_key == "backend" else _pick_terminal_key(
+            cfg_key, env_var, raw, defaults, env_in, should_override,
+        )
+        if picked is None:
+            continue
+        val, source = picked
+        values[env_var] = str(val) if source == "env" else format_terminal_env_value(cfg_key, val, backend)
+        sources[env_var] = source
 
     if sources.get("TERMINAL_DOCKER_IMAGE") == "config":
         docker_image_pinned = True
@@ -189,11 +189,11 @@ def resolve_terminal_env(
 def apply_legacy_sudo_password(
     raw_terminal: Optional[Mapping[str, Any]], target: MutableMapping[str, str],
 ) -> None:
-    """Deprecated fallback for ``terminal.sudo_password`` in ``config.yaml``.
+    """Deprecated classic-CLI fallback for ``terminal.sudo_password`` in ``config.yaml``.
 
     ``.env`` / process ``SUDO_PASSWORD`` always wins. When unset, an explicit ``terminal.sudo_password``
-    (including ``""`` to suppress interactive sudo prompts) is still honored so existing configs do not
-    break, with a one-time migration warning for plaintext passwords.
+    (including ``""`` to suppress interactive sudo prompts) is still honored for classic CLI configs
+    without expanding plaintext secrets to gateway/TUI/dashboard surfaces.
     """
     if not isinstance(raw_terminal, Mapping) or "sudo_password" not in raw_terminal:
         return
@@ -204,11 +204,30 @@ def apply_legacy_sudo_password(
     if val_str:
         _warn_legacy_terminal_key_once(
             "sudo_password",
-            "config.yaml: `terminal.sudo_password` is deprecated; move `SUDO_PASSWORD` to "
-            "`~/.hermes/.env` (or remove it to use the interactive sudo prompt).",
+            f"config.yaml: `terminal.sudo_password` is deprecated; move `SUDO_PASSWORD` to "
+            f"`{display_hermes_home()}/.env` (or remove it to use the interactive sudo prompt).",
         )
     if "SUDO_PASSWORD" not in target:
         target["SUDO_PASSWORD"] = val_str
+
+
+def explicit_terminal_values(
+    raw_cfg: Optional[Mapping[str, Any]],
+    managed_cfg: Optional[Mapping[str, Any]],
+    loaded_t: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Explicit user + managed terminal keys with their expanded, overlay-applied values from *loaded_t*."""
+    explicit_keys = set(normalize_terminal_mapping(raw_cfg)) | set(normalize_terminal_mapping(managed_cfg))
+    values = {k: loaded_t[k] for k in explicit_keys if k in loaded_t}
+    # Legacy env_type -> backend: load_config_readonly() seeds DEFAULT_CONFIG["terminal"]["backend"],
+    # so carry the expanded env_type value into "backend" when neither raw nor managed set "backend".
+    raw_has_backend = isinstance(raw_cfg, Mapping) and "backend" in raw_cfg
+    managed_has_backend = isinstance(managed_cfg, Mapping) and "backend" in managed_cfg
+    if (not raw_has_backend and not managed_has_backend
+            and isinstance(raw_cfg, Mapping) and "env_type" in raw_cfg):
+        values["env_type"] = loaded_t.get("env_type", raw_cfg["env_type"])
+        values.pop("backend", None)
+    return values
 
 
 def apply_terminal_env(
@@ -230,6 +249,4 @@ def apply_terminal_env(
     for env_var, value in resolved.values.items():
         if resolved.sources.get(env_var) != "env":
             target[env_var] = value
-    if should_override:
-        apply_legacy_sudo_password(raw_terminal, target)
     return resolved

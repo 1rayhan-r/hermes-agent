@@ -4,13 +4,17 @@ from __future__ import annotations
 
 import logging
 import os
+import sys
+import types
 from pathlib import Path
 
+from hermes_cli import config as hc_config
 from hermes_cli import terminal_env as hc_terminal_env
-from hermes_cli.config import (
+from hermes_cli.config import apply_terminal_config_to_env
+from hermes_cli.terminal_env import (
     TERMINAL_CONFIG_ENV_MAP,
     ResolvedTerminalEnv,
-    apply_terminal_config_to_env,
+    apply_terminal_env,
     resolve_terminal_env,
 )
 
@@ -53,6 +57,7 @@ def test_yaml_null_is_skipped_not_serialized_as_none_string():
     assert res.sources["TERMINAL_DOCKER_IMAGE"] == "default"
     assert res.values["TERMINAL_TIMEOUT"] == "120"
     assert res.sources["TERMINAL_TIMEOUT"] == "env"
+    assert res.docker_image_pinned is False
 
 
 def test_falsy_explicit_values_override_env_and_defaults():
@@ -81,10 +86,37 @@ def test_falsy_explicit_values_override_env_and_defaults():
     assert res.values["TERMINAL_DOCKER_ENV"] == "{}"
 
 
+def test_apply_terminal_config_to_env_preserves_managed_pin_and_env_expansion(tmp_path, monkeypatch):
+    """Default bridge path must honor managed-scope pins and ${VAR} expansion from load_config_readonly."""
+    home = tmp_path / "home"
+    managed = tmp_path / "managed"
+    home.mkdir()
+    managed.mkdir()
+    monkeypatch.setenv("HERMES_HOME", str(home))
+    monkeypatch.setenv("HERMES_MANAGED_DIR", str(managed))
+    monkeypatch.setenv("REPRO_PROJ_DIR", "/srv/expanded-proj")
+    monkeypatch.delenv("HERMES_IGNORE_USER_CONFIG", raising=False)
+    monkeypatch.setattr(hc_config, "_LOAD_CONFIG_CACHE", {})
+    monkeypatch.setattr(hc_config, "_RAW_CONFIG_CACHE", {})
+
+    (home / "config.yaml").write_text(
+        "terminal:\n  backend: local\n  cwd: ${REPRO_PROJ_DIR}\n", encoding="utf-8",
+    )
+    (managed / "config.yaml").write_text(
+        "terminal:\n  backend: docker\n", encoding="utf-8",
+    )
+
+    env: dict[str, str] = {}
+    apply_terminal_config_to_env(env=env)
+    assert env["TERMINAL_ENV"] == "docker"
+    assert env["TERMINAL_CWD"] == "/srv/expanded-proj"
+
+
 def test_classic_cli_partial_terminal_config_preserves_exported_terminal_env(monkeypatch):
     """Regression for #100949: a partial terminal: section must not synthesize local over TERMINAL_ENV."""
     from hermes_cli.cli_config_load import _mirror_config_to_env
 
+    monkeypatch.delitem(sys.modules, "gateway.run", raising=False)
     monkeypatch.setenv("TERMINAL_ENV", "docker")
     monkeypatch.delenv("TERMINAL_TIMEOUT", raising=False)
     config = {"terminal": {"backend": "local", "timeout": 240, "cwd": "."}}
@@ -98,16 +130,30 @@ def test_classic_cli_partial_terminal_config_preserves_exported_terminal_env(mon
     assert config["terminal"]["env_type"] == "docker"
 
 
-def test_gateway_bridge_preserves_env_for_unset_keys_and_sets_pin(monkeypatch):
-    """Gateway bridge uses the unified resolver: explicit keys win, unset keys keep env, pin is tracked."""
+def test_classic_cli_inside_gateway_never_sets_unset_terminal_cwd(monkeypatch):
+    """When gateway.run is imported and TERMINAL_CWD is unset, _mirror_config_to_env must leave it unset."""
+    from hermes_cli.cli_config_load import _mirror_config_to_env
+
+    monkeypatch.setitem(sys.modules, "gateway.run", types.ModuleType("gateway.run"))
+    monkeypatch.delenv("TERMINAL_CWD", raising=False)
+    terminal = {"backend": "docker", "cwd": "/should/not/be/written"}
+    _mirror_config_to_env({"terminal": dict(terminal)}, {"terminal": terminal}, True)
+    assert "TERMINAL_CWD" not in os.environ
+
+
+def test_gateway_bridge_preserves_env_for_unset_keys_and_never_bridges_sudo_password(monkeypatch):
+    """Gateway bridge uses the unified resolver, preserves SSH ~, tracks pin, and never leaks sudo_password."""
     from gateway.run import _bridge_config_to_env
 
     monkeypatch.setenv("TERMINAL_ENV", "ssh")
     monkeypatch.setenv("TERMINAL_DOCKER_IMAGE", "user/img:9")
     monkeypatch.delenv("TERMINAL_DOCKER_IMAGE_PINNED", raising=False)
     monkeypatch.delenv("TERMINAL_MODAL_MODE", raising=False)
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
 
-    _bridge_config_to_env({"terminal": {"timeout": 300, "modal_mode": "remote", "cwd": "~/work"}})
+    _bridge_config_to_env(
+        {"terminal": {"timeout": 300, "modal_mode": "remote", "cwd": "~/work", "sudo_password": "secret"}},
+    )
 
     assert os.environ["TERMINAL_ENV"] == "ssh"
     assert os.environ["TERMINAL_TIMEOUT"] == "300"
@@ -115,14 +161,15 @@ def test_gateway_bridge_preserves_env_for_unset_keys_and_sets_pin(monkeypatch):
     assert os.environ["TERMINAL_CWD"] == "~/work"  # SSH remote tilde preserved
     assert os.environ["TERMINAL_DOCKER_IMAGE"] == "user/img:9"
     assert os.environ["TERMINAL_DOCKER_IMAGE_PINNED"] == "1"
+    assert "SUDO_PASSWORD" not in os.environ  # never leaked onto gateway env
 
 
 def test_legacy_env_type_alias_normalized_and_warns_once(monkeypatch, caplog):
     monkeypatch.setattr(hc_terminal_env, "_WARNED_LEGACY_TERMINAL_KEYS", set())
     with caplog.at_level(logging.WARNING, logger="hermes_cli.terminal_env"):
         env: dict[str, str] = {}
-        apply_terminal_config_to_env(env=env, raw_terminal={"env_type": "docker"}, default_terminal={}, override=True)
-        apply_terminal_config_to_env(env=env, raw_terminal={"env_type": "docker"}, default_terminal={}, override=True)
+        apply_terminal_env(target=env, raw_terminal={"env_type": "docker"}, default_terminal={}, should_override=True)
+        apply_terminal_env(target=env, raw_terminal={"env_type": "docker"}, default_terminal={}, should_override=True)
 
     assert env["TERMINAL_ENV"] == "docker"
     warnings = [r.message for r in caplog.records if "terminal.env_type" in r.message]
@@ -134,45 +181,58 @@ def test_legacy_env_type_alias_normalized_and_warns_once(monkeypatch, caplog):
     assert res.values["TERMINAL_ENV"] == "ssh"
 
 
-def test_legacy_sudo_password_fallback_preserves_users_while_dotenv_wins(monkeypatch, caplog):
-    """terminal.sudo_password is not in TERMINAL_CONFIG_ENV_MAP, but legacy configs keep working."""
+def test_legacy_sudo_password_classic_cli_fallback_preserves_users_while_dotenv_wins(tmp_path, monkeypatch, caplog):
+    """terminal.sudo_password is not in TERMINAL_CONFIG_ENV_MAP; classic CLI fallback preserves legacy users."""
+    from hermes_cli.cli_config_load import _mirror_config_to_env
+
     assert "sudo_password" not in TERMINAL_CONFIG_ENV_MAP
+    monkeypatch.delitem(sys.modules, "gateway.run", raising=False)
     monkeypatch.setattr(hc_terminal_env, "_WARNED_LEGACY_TERMINAL_KEYS", set())
 
-    # 1. Legacy plaintext password works when SUDO_PASSWORD unset, with one-time migration warning.
+    # 1. Legacy plaintext password works in classic CLI when SUDO_PASSWORD unset, with one-time warning
+    # naming the active profile's displayed home (never hardcoded ~/.hermes).
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "profiles" / "work"))
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     with caplog.at_level(logging.WARNING, logger="hermes_cli.terminal_env"):
-        env1: dict[str, str] = {}
-        apply_terminal_config_to_env(env=env1, raw_terminal={"sudo_password": "legacy-pw"}, default_terminal={}, override=True)
-        env2: dict[str, str] = {}
-        apply_terminal_config_to_env(env=env2, raw_terminal={"sudo_password": "legacy-pw"}, default_terminal={}, override=True)
-    assert env1["SUDO_PASSWORD"] == "legacy-pw"
-    assert env2["SUDO_PASSWORD"] == "legacy-pw"
+        _mirror_config_to_env(
+            {"terminal": {"backend": "docker"}}, {"terminal": {"backend": "docker", "sudo_password": "legacy-pw"}}, True,
+        )
+        assert os.environ["SUDO_PASSWORD"] == "legacy-pw"
+        monkeypatch.delenv("SUDO_PASSWORD", raising=False)
+        _mirror_config_to_env(
+            {"terminal": {"backend": "docker"}}, {"terminal": {"backend": "docker", "sudo_password": "legacy-pw"}}, True,
+        )
+        assert os.environ["SUDO_PASSWORD"] == "legacy-pw"
     warnings = [r.message for r in caplog.records if "terminal.sudo_password" in r.message]
     assert len(warnings) == 1
-    assert ".env" in warnings[0]
+    assert "profiles/work/.env" in warnings[0]
 
     # 2. Explicit empty string "" suppresses interactive prompt without plaintext warning.
     monkeypatch.setattr(hc_terminal_env, "_WARNED_LEGACY_TERMINAL_KEYS", set())
+    monkeypatch.delenv("SUDO_PASSWORD", raising=False)
     caplog.clear()
     with caplog.at_level(logging.WARNING, logger="hermes_cli.terminal_env"):
-        env_empty: dict[str, str] = {}
-        apply_terminal_config_to_env(env=env_empty, raw_terminal={"sudo_password": ""}, default_terminal={}, override=True)
-    assert env_empty["SUDO_PASSWORD"] == ""
+        _mirror_config_to_env(
+            {"terminal": {"backend": "docker"}}, {"terminal": {"backend": "docker", "sudo_password": ""}}, True,
+        )
+    assert os.environ["SUDO_PASSWORD"] == ""
     assert not [r for r in caplog.records if "terminal.sudo_password" in r.message]
 
     # 3. .env / process SUDO_PASSWORD always wins over legacy config.yaml sudo_password.
-    env_preset = {"SUDO_PASSWORD": "from-dotenv"}
-    apply_terminal_config_to_env(env=env_preset, raw_terminal={"sudo_password": "from-config"}, default_terminal={}, override=True)
-    assert env_preset["SUDO_PASSWORD"] == "from-dotenv"
+    monkeypatch.setenv("SUDO_PASSWORD", "from-dotenv")
+    _mirror_config_to_env(
+        {"terminal": {"backend": "docker"}}, {"terminal": {"backend": "docker", "sudo_password": "from-config"}}, True,
+    )
+    assert os.environ["SUDO_PASSWORD"] == "from-dotenv"
 
 
-def test_terminal_scope_inherits_env_type_and_ssh_tilde_parity():
+def test_terminal_scope_keeps_cwd_tilde_unexpanded_for_hosted_scopes():
     from terminal_backends.terminal_scope import _apply_terminal_mapping
 
     scope: dict[str, str] = {}
-    _apply_terminal_mapping(scope, {"env_type": "ssh", "cwd": "~/remote-proj"})
-    assert scope["TERMINAL_ENV"] == "ssh"
-    assert scope["TERMINAL_CWD"] == "~/remote-proj"
+    _apply_terminal_mapping(scope, {"env_type": "local", "cwd": "~/sandbox-proj"})
+    assert scope["TERMINAL_ENV"] == "local"
+    assert scope["TERMINAL_CWD"] == "~/sandbox-proj"
 
 
 def test_env_example_has_no_uncommented_terminal_settings():

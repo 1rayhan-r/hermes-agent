@@ -118,37 +118,45 @@ _UNSET = object()
 def _mirror_config_to_env(config, user, file_has_terminal_config):
     """Project config values into the env vars the tool modules read. *config* is the merged view,
     *user* the user + managed layer (presence-sensitive reads)."""
-    from hermes_cli.terminal_env import TERMINAL_CWD_PLACEHOLDERS, apply_terminal_env
+    from hermes_cli.terminal_env import (
+        TERMINAL_CWD_PLACEHOLDERS,
+        apply_legacy_sudo_password,
+        apply_terminal_env,
+    )
 
     terminal = config["terminal"]
     user_terminal = user.get("terminal") if isinstance(user.get("terminal"), dict) else {}
     bridged_defaults = {k: terminal[k] for k in _TERMINAL_DEFAULTS_BRIDGED if k in terminal}
-    if "backend" not in bridged_defaults:
-        bridged_defaults["backend"] = "local"
+    bridged_defaults["backend"] = "local"
 
-    # Inside a gateway process, never overwrite its already-bridged TERMINAL_CWD.
+    # Inside a gateway process, never touch TERMINAL_CWD (gateway's config bridge owns it).
     _is_gateway = "gateway.run" in sys.modules
-    prior_gateway_cwd = os.environ.get("TERMINAL_CWD") if _is_gateway else None
+    if _is_gateway:
+        raw_for_bridge = {k: v for k, v in user_terminal.items() if k != "cwd"}
+        bridged_defaults.pop("cwd", None)
+    else:
+        raw_for_bridge = user_terminal
 
     resolved = apply_terminal_env(
         target=os.environ,
-        raw_terminal=user_terminal,
+        raw_terminal=raw_for_bridge,
         default_terminal=bridged_defaults,
         should_override=file_has_terminal_config,
     )
+    if file_has_terminal_config:
+        apply_legacy_sudo_password(user_terminal, os.environ)
+
     resolved_backend = resolved.backend or "local"
     terminal["env_type"] = terminal["backend"] = resolved_backend
 
     # Classic CLI local launch-dir rule: local backend runs in os.getcwd() (beating stale .env)
     # unless THIS process imported gateway.run (whose _HERMES_GATEWAY marker is inherited by child
     # shells, so `hermes chat` launched from a gateway terminal must still use its own cwd).
-    if _is_gateway:
-        if prior_gateway_cwd is not None:
-            os.environ["TERMINAL_CWD"] = prior_gateway_cwd
-    elif resolved_backend == "local":
-        terminal["cwd"] = os.environ["TERMINAL_CWD"] = os.getcwd()
-    elif str(terminal.get("cwd", "")).strip() in TERMINAL_CWD_PLACEHOLDERS:
-        terminal.pop("cwd", None)
+    if not _is_gateway:
+        if resolved_backend == "local":
+            terminal["cwd"] = os.environ["TERMINAL_CWD"] = os.getcwd()
+        elif str(terminal.get("cwd", "")).strip() in TERMINAL_CWD_PLACEHOLDERS:
+            terminal.pop("cwd", None)
 
     browser_config = config.get("browser", {})
     if "inactivity_timeout" in browser_config:
