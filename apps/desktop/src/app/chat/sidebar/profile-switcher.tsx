@@ -108,7 +108,14 @@ import { sessionDotClassName } from '../session-status-dot'
 
 import { ConnectionGlyph } from './connection-glyph'
 import { FleetGatewayMenuGroup } from './fleet-gateway-menu-group'
-import { buildRestGroups, countRestAgents, type FleetAgent, type FleetGroup, fleetRouteKey } from './fleet-rail'
+import {
+  buildRestGroups,
+  countRestAgents,
+  type FleetAgent,
+  fleetAgentLabel,
+  type FleetGroup,
+  fleetRouteKey
+} from './fleet-rail'
 import { useLocalDeviceSwitch } from './local-device-switch'
 import { ProfileLaunchContextMenu, ProfileLaunchMenuSection } from './profile-launch-menu'
 import { ProfileRemoteOverrideDialog } from './profile-remote-override-dialog'
@@ -133,6 +140,12 @@ const ALWAYS_CONDENSED = !hostHas('profileRailSquares')
 // pill is then the plain all toggle, as on a gateway without a default.
 function servedHomeProfile(defaultProfile: ProfileInfo | undefined, unserved: ReadonlySet<string>) {
   return defaultProfile && !unserved.has(normalizeProfileKey(defaultProfile.name)) ? defaultProfile : undefined
+}
+
+// The active gateway's label, or null before the registry lists it: naming an untitled default
+// agent after the machine without adding a branch per call site in the rail.
+function connectionLabelOf(connection: DesktopRegistryConnection | null): null | string {
+  return connection ? connection.label : null
 }
 
 // The threshold counts the whole fleet: fourteen squares are fourteen squares
@@ -273,6 +286,7 @@ export function ProfileRail() {
   // Registry order for the whole strip, active group included — the active
   // gateway keeps its slot instead of jumping to the front on a switch.
   const activeConnection = connections?.find(connection => connection.id === activeConnectionId) ?? null
+  const activeConnectionLabel = connectionLabelOf(activeConnection)
   // Named picks on This device retain the legacy profile door, which resolves
   // per-profile remote overrides. At-rest fleet actions keep their exact source.
   const namedProfileConnectionId = activeConnectionId === LOCAL_CONNECTION_ID ? null : activeConnectionId
@@ -576,7 +590,7 @@ export function ProfileRail() {
             active={isAll || onDefault}
             connectionId={activeConnectionId ?? undefined}
             glyph={isAll ? 'layers' : 'home'}
-            label={onDefault ? p.showAllProfiles : p.switchToProfile(profileLabel(homeProfile))}
+            label={onDefault ? p.showAllProfiles : p.switchToProfile(profileLabel(homeProfile, activeConnectionLabel))}
             onSelect={() => (onDefault ? setShowAllProfiles(true) : selectProfile(homeProfile.name))}
             pending={switchPending === normalizeProfileKey(homeProfile.name)}
             profile={homeProfile.name}
@@ -591,7 +605,7 @@ export function ProfileRail() {
           active
           connectionId={activeConnectionId ?? undefined}
           glyph="home"
-          label={profileLabel(defaultProfile)}
+          label={profileLabel(defaultProfile, activeConnectionLabel)}
           onSelect={() => selectProfile(defaultProfile.name)}
           profile={defaultProfile.name}
         />
@@ -606,6 +620,7 @@ export function ProfileRail() {
             activeKey={isAll ? null : activeKey}
             colors={colors}
             connectionId={namedProfileConnectionId}
+            gatewayLabel={activeConnectionLabel}
             homeConnectionId={activeConnectionId}
             onCreate={() => setCreateOpen(true)}
             onImport={() => void runImportProfileFlow()}
@@ -653,7 +668,7 @@ export function ProfileRail() {
                               active={onDefault}
                               connectionId={activeConnectionId ?? undefined}
                               glyph="home"
-                              label={profileLabel(defaultProfile)}
+                              label={profileLabel(defaultProfile, activeConnectionLabel)}
                               onSelect={() => selectProfile(defaultProfile.name)}
                               profile={defaultProfile.name}
                             />
@@ -901,6 +916,7 @@ function ProfileDropdown({
   activeKey,
   colors,
   connectionId,
+  gatewayLabel,
   homeConnectionId,
   onCreate,
   onImport,
@@ -913,6 +929,8 @@ function ProfileDropdown({
   activeKey: null | string
   colors: Record<string, string>
   connectionId: null | string
+  /** The active gateway's label, naming an untitled default agent after the machine. */
+  gatewayLabel: null | string
   /** The default row's route, like the home pill's: the active connection. */
   homeConnectionId: null | string
   onCreate: () => void
@@ -951,7 +969,7 @@ function ProfileDropdown({
                   isDefault={activeProfile.is_default}
                   name={activeProfile.name}
                 />
-                <span className="truncate">{profileLabel(activeProfile)}</span>
+                <span className="truncate">{profileLabel(activeProfile, gatewayLabel)}</span>
               </>
             ) : (
               <span className="truncate">{p.title}</span>
@@ -978,7 +996,7 @@ function ProfileDropdown({
               hideStatus={profile.name === value}
               isDefault={profile.is_default}
               key={profile.name}
-              label={profileLabel(profile)}
+              label={profileLabel(profile, profile.is_default ? gatewayLabel : null)}
               name={profile.name}
               unserved={unserved.has(normalizeProfileKey(profile.name))}
             />
@@ -1260,7 +1278,7 @@ function FleetRestGroup({
           active={false}
           connectionId={group.connectionId}
           glyph={localDefault ? 'device-desktop' : 'home'}
-          label={localDefault ? p.fleet.localDevice : p.fleet.onGateway(group.defaultAgent.profile, group.label)}
+          label={localDefault ? p.fleet.localDevice : fleetAgentLabel(group.defaultAgent)}
           muted
           onSelect={() => onSelect(group.defaultAgent)}
           pending={pendingRoute === defaultKey}
@@ -1313,7 +1331,7 @@ function RestSquare({
   const p = t.profiles
   const hue = color ?? 'var(--ui-text-quaternary)'
   const [pickerOpen, setPickerOpen] = useState(false)
-  const label = p.fleet.onGateway(agent.profile, agent.connectionLabel)
+  const label = fleetAgentLabel(agent)
 
   // An at-rest gateway's square always carries its profiles' rollup — it is
   // never the active square, and its sessions are not on screen anywhere

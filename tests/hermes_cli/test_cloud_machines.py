@@ -92,7 +92,7 @@ def gateway(tmp_path, monkeypatch, portal):
     from fastapi.testclient import TestClient
 
     from hermes_cli.cloud_agents import state
-    from hermes_cli.web_routers import cloud
+    from hermes_cli.web_routers import cloud, gateway_connections
 
     # Process-lifetime store of the gateway: each test is a fresh gateway.
     state.reset()
@@ -110,6 +110,7 @@ def gateway(tmp_path, monkeypatch, portal):
         "agent_key": INSTALL, "agent_key_expires_at": expires}}}))
     app = FastAPI()
     app.include_router(cloud.router)
+    app.include_router(gateway_connections.router)
     return TestClient(app), home
 
 
@@ -191,6 +192,79 @@ def test_an_auto_row_goes_once_its_machine_leaves_the_listing(gateway, portal):
     assert [m["id"] for m in snap["accounts"][0]["machines"]] == ["m1"]
     registry = store.read_registry()
     assert registry["primary"] == "local" and not registry.get("disconnectedCloudMachines")
+
+
+def test_reading_saved_connections_lists_cloud_machines_on_a_first_read(gateway, portal):
+    """The Webapp's landing read reconciles the Cloud rows itself: no Machines page needed, and a
+    fresh listing is not re-fetched on the next read."""
+    (http, _home), (server, _url) = gateway, portal
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
+
+    listed = http.get("/api/gateway-connections").json()
+    assert {row.get("cloudMachineId") for row in listed["connections"] if row.get("cloudMachineId")} == {"m1"}
+    assert len(_listings(server)) == 1
+
+    http.get("/api/gateway-connections")
+    assert len(_listings(server)) == 1
+
+
+def test_reading_saved_connections_never_contacts_the_portal_when_signed_out(gateway, portal):
+    (http, home), (server, _url) = gateway, portal
+    _install_login(home, None)
+    server.seen.clear()
+
+    listed = http.get("/api/gateway-connections").json()
+    assert [row["id"] for row in listed["connections"]] == ["local"]
+    assert server.seen == []
+
+
+def test_this_machines_saved_connection_takes_its_cloud_machine_name(gateway, portal, monkeypatch):
+    """The local row names the machine the Webapp runs on ("Spark"), follows a Cloud rename, and
+    never overwrites a name the user chose; signing out restores the generic title."""
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    store.store_path().unlink(missing_ok=True)
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark")]})
+
+    _refresh(http)
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Spark"
+
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark 2")]})
+    _refresh(http)
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Spark 2"
+
+    store.save_connection({"id": "local", "kind": "local", "label": "Studio"})
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark 3")]})
+    _refresh(http)
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Studio"
+
+    _install_login(home, None)
+    http.get("/api/cloud/machines")
+    local = next(c for c in json.loads(store.store_path().read_text())["connections"] if c["id"] == "local")
+    assert local["label"] == "Studio"
+
+
+def test_signing_out_restores_an_auto_applied_machine_name(gateway, portal, monkeypatch):
+    from hermes_cli import gateway_connections as store
+
+    (http, home), (server, _url) = gateway, portal
+    monkeypatch.setenv("HERMES_DASHBOARD_OAUTH_CLIENT_ID", "agent:m1")
+    server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [
+        _machine("m1", "https://one.example.test", name="Spark")]})
+    _refresh(http)
+    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "Spark"
+
+    _install_login(home, None)
+    http.get("/api/cloud/machines")
+    assert next(c for c in store.read_registry()["connections"] if c["id"] == "local")["label"] == "This device"
 
 
 def test_this_machine_is_flagged_self_never_saved_and_its_auto_row_removed(gateway, portal, monkeypatch):
@@ -491,10 +565,7 @@ def test_machine_pass_refuses_a_row_whose_url_disagrees_with_the_listing(gateway
 
 
 def test_a_client_cannot_stamp_or_strip_the_fields_only_the_machine_sync_writes(gateway, portal):
-    from hermes_cli.web_routers import gateway_connections
-
     (http, home), (server, _url) = gateway, portal
-    http.app.include_router(gateway_connections.router)
     server.listings[INSTALL] = (200, {"org": TEAM_A, "agents": [_machine("m1", "https://one.example.test")]})
     _refresh(http)
     row = next(iter(_rows(home).values()))

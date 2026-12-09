@@ -78,6 +78,31 @@ def _warn_profile_read_error(profile: str, exc: Exception) -> None:
 sessions_router = APIRouter()
 router = APIRouter()
 
+_MACHINE_GENERIC_LABELS = frozenset({"this device", "hermes host", "hermes machine", "local", "localhost"})
+
+
+def _machine_display_name() -> str:
+    """The saved local connection's real machine name (a Cloud host's name), or "".
+
+    Presentation-only: an untitled ``default`` profile reads as "Spark" on the machine named
+    Spark, while profile.yaml is never written and an explicit display_name/bot_title still wins.
+    """
+    from hermes_cli import gateway_connections as store
+
+    try:
+        registry = store.read_registry()
+    except (store.ConnectionStoreError, store.ConnectionStoreBusy):
+        return ""
+    local = next((c for c in registry["connections"] if c["id"] == "local"), None)
+    label = str((local or {}).get("label") or "").strip()
+    if not label or label.casefold() in _MACHINE_GENERIC_LABELS:
+        return ""
+    if re.fullmatch(r"\d{1,3}(?:\.\d{1,3}){3}", label) or re.fullmatch(r"[^\s/:]+:\d{1,5}", label):
+        return ""
+    if label.startswith("[") and "]" in label:
+        return ""
+    return "" if re.fullmatch(r"[0-9a-f:]+(?:%[0-9a-z._-]+)?", label, re.IGNORECASE) and ":" in label else label
+
 # Late-bound web_server helpers (resolved at call time; cycle-safe, monkeypatch-transparent).
 _cron_profile_home = late("_cron_profile_home", "hermes_cli.web_server_cron")
 _resolve_profile_dir = late("_resolve_profile_dir", "hermes_cli.web_server_profiles")
@@ -981,6 +1006,12 @@ def _read_profiles():
     try:
         # Polled by the Desktop on every focus/roster tick: never walk skill trees in-request.
         profiles = [_profile_to_dict(p) for p in profiles_mod.list_profiles(lazy_skill_count=True)]
+        machine_name = _machine_display_name()
+        if machine_name:
+            for row in profiles:
+                if (row.get("name") == "default" and not (row.get("display_name") or "").strip()
+                        and not (row.get("bot_title") or "").strip()):
+                    row["display_name"] = machine_name
     except Exception:
         _log.exception("GET /api/profiles failed; falling back to profile directory scan")
         profiles = _fallback_profile_dicts(profiles_mod)

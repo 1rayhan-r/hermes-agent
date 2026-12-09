@@ -282,6 +282,23 @@ def test_deterministic_task_fits_existing_driver_and_reconstructs_after_restart(
     )
 
 
+def test_a_machine_named_default_answers_to_its_handle_and_core_aliases():
+    """A Cloud host whose default bot tags as @spark still accepts @default and @hermes."""
+    roster = discussion.validate_roster(
+        [
+            {"member_id": "m-default", "profile": "default", "handle": "spark", "display_name": "Spark"},
+            {"member_id": "m-research", "profile": "research", "handle": "research"},
+        ],
+        local_profiles=("default", "research"),
+    )
+
+    spark = roster[0]
+    assert spark.handle == "spark"
+    assert discussion.resolve_mentions(("@spark",), roster) == (spark,)
+    assert discussion.resolve_mentions(("@hermes",), roster) == (spark,)
+    assert discussion.resolve_mentions(("@default",), roster) == (spark,)
+
+
 @pytest.mark.parametrize(
     ("text", "expected_profile"),
     [

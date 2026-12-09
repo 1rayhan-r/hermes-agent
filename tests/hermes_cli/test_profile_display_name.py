@@ -175,3 +175,24 @@ class TestResolutionUnaffected:
         assert resolve_profile_env("default") == str(profile_env)
         with pytest.raises(FileNotFoundError):
             resolve_profile_env("harumesu")
+
+
+def test_api_default_profile_reads_the_cloud_machine_name_without_writing_profile_yaml(profile_env, monkeypatch):
+    """A Cloud host's saved local label names its untitled default in the API response only."""
+    import json
+
+    (profile_env / "gateway-connections.json").write_text(json.dumps({
+        "version": 2, "primary": "local", "lastUsed": "local", "launchMode": "primary",
+        "connections": [{"id": "local", "kind": "local", "label": "Spark"}],
+    }), encoding="utf-8")
+
+    rows = _get_api_profiles(profile_env, monkeypatch)
+    default = next(row for row in rows if row["name"] == "default")
+    assert default["display_name"] == "Spark"
+    assert not (profile_env / "profile.yaml").exists()
+
+    # An explicit user display name always wins.
+    write_profile_meta(profile_env, display_name="Home")
+    rows = _get_api_profiles(profile_env, monkeypatch)
+    default = next(row for row in rows if row["name"] == "default")
+    assert default["display_name"] == "Home"
