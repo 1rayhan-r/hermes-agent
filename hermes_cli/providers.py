@@ -6,6 +6,7 @@ import logging
 from dataclasses import dataclass, replace
 from typing import Any, Dict, List, Optional, Tuple
 
+from hermes_cli.config_providers import _canonical_api_mode
 from utils import base_url_host_matches, base_url_hostname
 
 logger = logging.getLogger(__name__)
@@ -160,6 +161,7 @@ TRANSPORT_TO_API_MODE: dict[str, str] = {
     "openai_chat": "chat_completions", "anthropic_messages": "anthropic_messages",
     "codex_responses": "codex_responses", "bedrock_converse": "bedrock_converse",
 }
+_API_MODE_TO_TRANSPORT: dict[str, str] = {v: k for k, v in TRANSPORT_TO_API_MODE.items()}
 
 
 # -- Helper functions ---------------------------------------------------------
@@ -356,12 +358,11 @@ def _plugin_profile_pdef(name: str) -> Optional[ProviderDef]:
     env_vars = tuple(prof.env_vars or ())
     url_vars = tuple(v for v in env_vars if v.endswith(("_BASE_URL", "_URL")))
     key_vars = tuple(v for v in env_vars if v not in url_vars)
-    api_mode_to_transport = {v: k for k, v in TRANSPORT_TO_API_MODE.items()}
     # A mode outside the reverse table is a plugin-registered dialect: keep its name so
     # ``determine_api_mode`` can check the transport registry instead of degrading it.
     mode = (prof.api_mode or "").strip()
     return ProviderDef(id=prof.name, name=prof.display_name or prof.name or name,
-                       transport=api_mode_to_transport.get(mode, mode or "openai_chat"),
+                       transport=_API_MODE_TO_TRANSPORT.get(mode, mode or "openai_chat"),
                        api_key_env_vars=key_vars, base_url=(prof.base_url or "").strip(),
                        base_url_env_var=next(iter(url_vars), ""),
                        auth_type=prof.auth_type or "api_key", source="plugin-profile")
@@ -513,6 +514,23 @@ def determine_api_mode(provider: str, base_url: str = "", model: str = "") -> st
 
 # -- Provider from user config ------------------------------------------------
 
+def _user_entry_transport(entry: dict[str, Any]) -> str:
+    """Resolve transport for a user-configured provider entry from ``api_mode`` or ``transport``.
+
+    Matches config normalization and runtime resolution precedence (``api_mode`` first, then
+    ``transport``) and maps canonical api_mode spellings/aliases to ``ProviderDef.transport``.
+    """
+    raw = entry.get("api_mode")
+    if not isinstance(raw, str) or not raw.strip():
+        raw = entry.get("transport")
+    if not isinstance(raw, str) or not raw.strip():
+        return "openai_chat"
+    canonical = _canonical_api_mode(raw).lower()
+    if canonical == "auto":
+        return "openai_chat"
+    return _API_MODE_TO_TRANSPORT.get(canonical, canonical)
+
+
 def _user_pdef(pid: str, name: str, base_url: str, key_env: str, transport: str = "openai_chat") -> ProviderDef:
     """``source="user-config"`` ProviderDef shared by ``providers:`` and ``custom_providers:`` entries."""
     return ProviderDef(id=pid, name=name, transport=transport, api_key_env_vars=(key_env,) if key_env else (),
@@ -544,7 +562,7 @@ def resolve_user_provider(name: str, user_config: dict[str, Any]) -> Optional[Pr
         return None
     return _user_pdef(name, entry.get("name", "") or name, base_url,
                       entry.get("key_env") or entry.get("api_key_env") or "",
-                      entry.get("transport", "openai_chat") or "openai_chat")
+                      _user_entry_transport(entry))
 
 
 def custom_provider_slug(display_name: str, provider_key: str = "") -> str:
@@ -591,7 +609,7 @@ def resolve_custom_provider(name: str, custom_providers: Optional[list[dict[str,
             continue
         provider_key = (entry.get("provider_key") or "").strip()
         pdef = _user_pdef(custom_provider_slug(display_name, provider_key), display_name, api_url,
-                          (entry.get("key_env") or "").strip())
+                          (entry.get("key_env") or "").strip(), _user_entry_transport(entry))
         if first_valid is None:
             first_valid = pdef
         if requested in custom_provider_aliases(display_name, provider_key):
